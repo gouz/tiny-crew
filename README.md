@@ -9,6 +9,7 @@ An Orca sidebar panel that shows the agents working on your project as tiny 3D c
 - Each tag shows what the agent is doing (last tool call), its tokens and how long it has been in that state.
 - Click an agent (or its tag) for its last 10 actions and a **Go to terminal** button.
 - Six worlds: Shop, Skate, Dungeon, Forest, Arcade, Arena. Pick one in the panel or in Settings → Tiny Crew.
+- Move the view: drag to rotate, right-drag to pan, scroll to zoom; ⟲ puts it back.
 
 ## Install
 
@@ -45,7 +46,7 @@ orca plugin validate .
 orca plugin dev watch .
 ```
 
-`panel/vendor/three.js` is three.js 0.187 with `GLTFLoader` and `SkeletonUtils`, bundled with esbuild
+`panel/vendor/three.js` is three.js 0.187 with `GLTFLoader`, `SkeletonUtils` and `OrbitControls`, bundled with esbuild
 because panels have no network and no bare imports.
 
 ## Credits

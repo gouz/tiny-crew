@@ -24,8 +24,9 @@
       .tag.working { --dot: #3fb950; }
       .tag.blocked, .tag.waiting { --dot: #f0883e; outline: 2px solid #f0883e; }
       .tag.done { --dot: #8b949e; opacity: .75; }
-      #world {
-        position: absolute; top: 8px; right: 8px; font: inherit; padding: 2px 4px; border-radius: 6px;
+      #tools { position: absolute; top: 8px; right: 8px; display: flex; gap: 6px; }
+      #tools > * {
+        font: inherit; padding: 2px 6px; border-radius: 6px; cursor: pointer;
         background: var(--orca-secondary); color: var(--orca-secondary-foreground); border: 1px solid var(--orca-border, transparent);
       }
       .tag { cursor: pointer; }
@@ -54,7 +55,10 @@
   </head>
   <body>
     <div id="view"></div>
-    <select id="world" aria-label="World"></select>
+    <div id="tools">
+      <button id="reset" title="Reset view" aria-label="Reset view">⟲</button>
+      <select id="world" aria-label="World"></select>
+    </div>
     <div id="empty">Loading…</div>
     <div id="card" hidden role="dialog" aria-label="Agent details">
       <button id="close" aria-label="Close">×</button>
@@ -73,7 +77,7 @@
       const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
       renderer.setPixelRatio(devicePixelRatio)
       renderer.shadowMap.enabled = true
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap
+      renderer.shadowMap.type = THREE.PCFShadowMap
       view.appendChild(renderer.domElement)
 
       const scene = new THREE.Scene()
@@ -91,19 +95,39 @@
       const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100)
       const TARGET = new THREE.Vector3(0, 0.3, 0.2)
       const DIR = new THREE.Vector3(0.42, 0.62, 1).normalize()
+      // drag to orbit, right-drag (or two fingers) to pan, wheel to zoom
+      const controls = new THREE.OrbitControls(camera, renderer.domElement)
+      Object.assign(controls, {
+        enableDamping: true, screenSpacePanning: false, // pan along the ground
+        minDistance: 3, maxDistance: 40, maxPolarAngle: 1.35, // never below the floor
+      })
+      let moved = false // once the person moves the view, a resize no longer refits it
+      controls.addEventListener('start', () => { moved = true })
+      controls.addEventListener('change', () => {
+        // keep the pivot over the diorama so panning can't lose it
+        controls.target.x = THREE.MathUtils.clamp(controls.target.x, -5, 5)
+        controls.target.z = THREE.MathUtils.clamp(controls.target.z, -4, 4)
+        controls.target.y = TARGET.y
+      })
+      function fitView() {
+        // distance that fits ~8.6 units across and ~5 up, whichever is tighter
+        const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+        const dist = Math.max(2.5 / tanV, 4.3 / (tanV * camera.aspect))
+        controls.target.copy(TARGET)
+        camera.position.copy(TARGET).addScaledVector(DIR, dist)
+        controls.update()
+        moved = false
+      }
       function resize() {
         const w = view.clientWidth, h = view.clientHeight
         renderer.setSize(w, h)
         camera.aspect = w / h
-        // distance that fits ~8.6 units across and ~5 up, whichever is tighter
-        const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
-        const dist = Math.max(2.5 / tanV, 4.3 / (tanV * camera.aspect))
-        camera.position.copy(TARGET).addScaledVector(DIR, dist)
-        camera.lookAt(TARGET)
         camera.updateProjectionMatrix()
+        if (!moved) fitView()
       }
       new ResizeObserver(resize).observe(view)
       resize()
+      document.getElementById('reset').onclick = fitView
 
       // ---------- assets ----------
       const loader = new THREE.GLTFLoader()
@@ -309,7 +333,11 @@
         finally { goto.disabled = false }
       }
       const ray = new THREE.Raycaster(), ndc = new THREE.Vector2()
+      // a drag that moves the view is not a click
+      let down = null
+      renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY] })
       renderer.domElement.addEventListener('click', (e) => {
+        if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return
         const r = renderer.domElement.getBoundingClientRect()
         ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1)
         ray.setFromCamera(ndc, camera)
@@ -333,10 +361,11 @@
       applySetting()
 
       // ---------- loop ----------
-      const clock = new THREE.Clock()
+      const timer = new THREE.Timer()
       const p = new THREE.Vector3()
-      renderer.setAnimationLoop(() => {
-        const dt = Math.min(clock.getDelta(), 0.1)
+      renderer.setAnimationLoop((time) => {
+        timer.update(time)
+        const dt = Math.min(timer.getDelta(), 0.1)
         for (const a of avatars.values()) {
           if (!a.target) continue
           const d = p.subVectors(a.target, a.obj.position).setY(0)
@@ -354,7 +383,9 @@
           p.copy(a.obj.position).setY(0.95).project(camera)
           a.tag.style.left = ((p.x + 1) / 2) * view.clientWidth + 'px'
           a.tag.style.top = ((1 - p.y) / 2) * view.clientHeight + 'px'
+          a.tag.hidden = p.z > 1 // behind the camera
         }
+        controls.update()
         renderer.render(scene, camera)
       })
     </script>
