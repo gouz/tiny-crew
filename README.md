@@ -2,7 +2,7 @@
 
 An Orca sidebar panel that shows the agents working on your project as tiny 3D characters in a diorama.
 
-![The six worlds: Shop, Skate, Dungeon, Forest, Arcade and Arena, each with an agent at work](docs/worlds.png)
+![The six worlds: Shop, Skate, Dungeon, Forest, Arcade and Arena, each with an agent and three of its subagents at work](docs/worlds.png)
 
 - Every agent of every worktree of the focused project gets a character and a work spot.
 - **working**: busy at its spot · **blocked / waiting**: shakes its head, tag in orange · **done**: walks to the rest corner.
