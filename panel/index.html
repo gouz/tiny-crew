@@ -179,7 +179,7 @@
           const n = desks.length
           const x = -size.w / 2 + 1.4 + (n % size.cols) * 1.5, z = -size.d / 2 + 1.6 + Math.floor(n / size.cols) * 1.5
           place(room, world.desk, x, z)
-          desks.push(new THREE.Vector3(x, 0, z - 0.6)) // behind the desk, facing the camera
+          desks.push(new THREE.Vector3(x, 0, world.front ? z + 0.6 : z - 0.6))
         }
         return desks[i]
       }
@@ -317,7 +317,7 @@
           a.line2 = null
           label(a)
         }
-        for (const [key, a] of avatars) if (!seen.has(key)) { despawn(a); avatars.delete(key) }
+        for (const [key, a] of avatars) if (!seen.has(key) && !a.leaving) { despawn(a); avatars.delete(key) }
         showCard()
         empty.textContent = avatars.size ? '' : 'No agent in this project'
       }
@@ -336,8 +336,9 @@
       // ponytail: re-list on every status event instead of patching rows; fine for a handful of agents
       orca.on('workspace.changed', refresh)
       orca.on('agent.status.changed', refresh)
+      orca.plugin.on('subagents', refresh)
       // ---------- interactions: an agent walks over to the one it messages ----------
-      const SAY = { task: '📋 Task', question: '❓ Question', answer: '✅ Answer', message: '💬 Message', done: '🏁 Done' }
+      const SAY = { task: '📋 Task', question: '❓ Question', answer: '✅ Answer', message: '💬 Message', done: '🏁 Done', report: '📝 Report' }
       const byTerminal = (id) => id ? [...avatars.values()].find((a) => a.data?.terminalId === id) : undefined
       orca.plugin.on('interaction', interact)
       function interact(ev) {
@@ -348,6 +349,14 @@
         if (ev.kind === 'question' || ev.kind === 'done') from.data.coordinator ??= to.data.terminalId
         label(from)
       }
+      // a subagent reported back: it walks over to its parent, then leaves the room
+      orca.plugin.on('subagent.done', (ev) => {
+        const a = [...avatars.values()].find((o) => o.data?.sessionId === ev?.id)
+        if (!a) return
+        a.leaving = true
+        const boss = byTerminal(ev.parent)
+        if (boss) { a.visit = { to: boss, kind: 'report', until: 0 }; label(a) }
+      })
       // where a visitor stands: beside the other agent, on the side it comes from
       const visitSpot = (a) => {
         const o = a.visit.to.obj.position
@@ -369,12 +378,13 @@
         selected = key
         showCard()
       }
+      const termOf = (ag) => ag?.terminalId ?? (ag?.subagent ? ag.coordinator : null) // a subagent runs in its parent's terminal
       function showCard() {
         const a = avatars.get(selected)
         card.hidden = !a
         if (!a) return
         const ag = a.data, list = actions(ag)
-        goto.hidden = !ag.terminalId
+        goto.hidden = !termOf(ag)
         card.querySelector('h2').textContent = a.title
         const boss = byTerminal(ag.coordinator)
         const crew = [...avatars.values()].filter((o) => o !== a && ag.terminalId && o.data?.coordinator === ag.terminalId)
@@ -399,7 +409,7 @@
       document.getElementById('close').onclick = () => select(null)
       const goto = document.getElementById('goto')
       goto.onclick = async () => {
-        const id = avatars.get(selected)?.data.terminalId
+        const id = termOf(avatars.get(selected)?.data)
         if (!id) return
         goto.disabled = true
         try { await orca.plugin.request('terminal.focus', { terminalId: id }) }
@@ -495,6 +505,7 @@
         for (const a of avatars.values()) {
           if (!a.target) continue
           if (a.visit && !visiting(a)) { a.visit = null; label(a) }
+          if (a.leaving && !a.visit) { despawn(a); avatars.delete(a.key); continue }
           walk(a, dt)
           if (a.path.length) {
             play(a, 'walk')
@@ -502,10 +513,11 @@
             a.visit.until ||= now + 2500 // talk for 2.5 s once there, then walk back
             const o = a.visit.to.obj.position
             a.obj.rotation.y = a.heading = Math.atan2(o.x - a.obj.position.x, o.z - a.obj.position.z)
-            play(a, a.visit.kind === 'answer' || a.visit.kind === 'done' ? 'emote-yes' : 'interact-left')
+            play(a, ['answer', 'done', 'report'].includes(a.visit.kind) ? 'emote-yes' : 'interact-left')
             if (now > a.visit.until) { a.visit = null; label(a) }
           } else {
-            a.obj.rotation.y = a.heading = a.state === 'done' ? -0.6 : 0 // face the camera
+            // face the camera, or the machine for a world played from the front
+            a.obj.rotation.y = a.heading = a.state === 'done' ? -0.6 : world.front ? Math.PI : 0
             play(a, ANIM[a.state] ?? 'idle')
           }
           link(a)

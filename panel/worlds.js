@@ -14,7 +14,7 @@ export const CHARACTERS = [
 ]
 
 // One entry per Kenney Mini pack. Paths are relative to assets/, without ".glb".
-// desk: where a working agent stands; rest: where a finished one hangs out;
+// desk: where a working agent stands (behind it, facing the camera; in front of it, facing it, with front: true); rest: where a finished one hangs out;
 // decor: filled into DECOR_SLOTS in order (put tall props first, they go to the back).
 export const WORLDS = {
   shop: {
@@ -29,6 +29,7 @@ export const WORLDS = {
     label: 'Arcade',
     floor: ['arcade/floor'],
     desk: 'arcade/arcade-machine',
+    front: true, // a player stands at the screen side
     rest: 'arcade/vending-machine',
     decor: ['arcade/claw-machine', 'arcade/dance-machine', 'arcade/basketball-game', 'arcade/gambling-machine', 'arcade/ticket-machine',
       'arcade/pinball', 'arcade/air-hockey', 'arcade/prize-wheel', 'arcade/prizes', 'arcade/cash-register'],

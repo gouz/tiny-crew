@@ -1,7 +1,13 @@
+import { readFile, realpath, stat } from 'node:fs/promises'
+import { isAbsolute } from 'node:path'
 // Gathers the agents of every workspace (worktree) of the focused workspace's project,
 // with their token use (session history), the last tool each one ran, and who talks to whom.
 export default function activate(orca) {
   const call = (method, params = {}) => orca.host.call(method, params)
+  const post = (name, value) => {
+    try { orca.panels.post(name, value) }
+    catch (err) { orca.log(name + ' post failed: ' + err.message) } // never crash the worker over a display update
+  }
 
   // worker terminal -> coordinator terminal, learnt from dispatches, questions and reports
   const coordinators = new Map()
@@ -9,8 +15,7 @@ export default function activate(orca) {
     if (kind === 'task' || kind === 'answer') coordinators.set(to, from)
     if (kind === 'question' || kind === 'done') coordinators.set(from, to)
     if (coordinators.size > 200) coordinators.delete(coordinators.keys().next().value)
-    try { orca.panels.post('interaction', { from, to, kind, at: Date.now() }) }
-    catch (err) { orca.log('interaction post failed: ' + err.message) }
+    post('interaction', { from, to, kind, at: Date.now() })
   })
   // Orca is about to hand a message to an agent. Only the fact and the target are kept, never the
   // prompt text. Nothing is returned, so the prompt goes on unchanged and at once.
@@ -19,11 +24,48 @@ export default function activate(orca) {
     if (e.terminalId) linker.prompt(e.terminalId)
   })
 
+  // Claude subagents (Agent/Task tool) run inside their parent's terminal, so Orca lists only the parent.
+  // callId -> { parent, title, agent, at, background, file, meta }
+  const subagents = new Map()
+  // it reported back: the panel walks it over to its parent, then lets it go
+  const finish = (id) => {
+    const s = subagents.get(id)
+    if (s && subagents.delete(id)) post('subagent.done', { id: 'sub:' + id, parent: s.parent })
+  }
+  orca.hooks.on('agent.tool.before', (e) => { // returns at once: Claude waits on this hook
+    if (!isSpawn(e)) return
+    subagents.set(e.callId, {
+      parent: e.terminalId, at: Date.now(), background: false,
+      title: str(e.input?.description || 'subagent').slice(0, 60),
+      agent: str(e.input?.subagent_type || 'subagent').slice(0, 30),
+    })
+    // ponytail: past 100 at once the oldest is dropped from view
+    if (subagents.size > 100) subagents.delete(subagents.keys().next().value)
+    post('subagents', subagents.size)
+  })
+  // background subagents end without telling Orca: look every 2 s
+  let checking = false
+  setInterval(async () => {
+    if (checking) return
+    checking = true
+    try { for (const [id, s] of subagents) if (s.background && await ended(s)) finish(id) }
+    finally { checking = false }
+  }, 2000).unref?.()
+
   // terminalId -> last 10 { text, at }, newest last; ponytail: in memory, lost when the idle worker stops (the panel keeps its own copy)
   const activity = new Map()
   let pending = null
   orca.hooks.on('agent.tool.after', (e) => {
     if (!e.terminalId) return
+    if (isSpawn(e)) {
+      const s = subagents.get(e.callId), out = e.output
+      // Claude launches most subagents in the background: the call returns at once, naming the
+      // transcript the subagent writes to; a foreground call returns when the subagent is done
+      if (s && (out?.isAsync || out?.status === 'async_launched')) {
+        s.background = true
+        if (typeof out.outputFile === 'string' && isAbsolute(out.outputFile) && out.outputFile.endsWith('.output')) s.file = out.outputFile
+      } else finish(e.callId)
+    }
     const kind = e.tool === 'Bash' ? kindOf(e.input?.command) : null
     if (kind) linker.command(e.terminalId, kind)
     const list = activity.get(e.terminalId) ?? []
@@ -35,8 +77,7 @@ export default function activate(orca) {
     // posts are capped at 200 per 10 s: send at most one batch a second
     pending ??= setTimeout(() => {
       pending = null
-      try { orca.panels.post('activity', Object.fromEntries(activity)) }
-      catch (err) { orca.log('activity post failed: ' + err.message) } // never crash the worker over a display update
+      post('activity', Object.fromEntries(activity))
     }, 1000)
   })
 
@@ -69,9 +110,42 @@ export default function activate(orca) {
           }
         }))
         .catch(() => []))) // a workspace closed meanwhile: skip it
-    return { agents: lists.flat() }
+    const agents = lists.flat()
+    const parents = new Map(agents.map((a) => [a.terminalId, a]))
+    for (const [id, s] of subagents) {
+      const p = parents.get(s.parent)
+      // parent closed; or a foreground call that never returned (interrupted, refused): its parent moved on;
+      // ponytail: or past 2 h, in case an end is never seen
+      if (!p || (!s.background && p.state !== 'working') || Date.now() - s.at > 2 * 3600_000) { subagents.delete(id); continue }
+      agents.push({
+        sessionId: 'sub:' + id, subagent: true, title: s.title, agent: s.agent, state: 'working', stateStartedAt: s.at,
+        workspaceId: p.workspaceId, workspace: p.workspace, branch: p.branch, tokens: null, messages: null,
+        activity: [], coordinator: s.parent,
+      })
+    }
+    return { agents }
   })
 }
+
+// Claude keeps agent-<id>.meta.json beside a subagent's transcript (agent-<id>.jsonl, which the
+// .output file links to); it says finished: true at the end. Only that flag is used, never the transcript.
+export async function metaOf(file) {
+  try {
+    const real = await realpath(file)
+    return /[\\/]agent-[\w-]+\.jsonl$/.test(real) ? real.replace(/\.jsonl$/, '.meta.json') : null
+  } catch { return null }
+}
+async function ended(s) {
+  s.meta ??= s.file && await metaOf(s.file) || null // the link to the transcript appears just after the launch
+  if (s.meta) {
+    try { return JSON.parse(await readFile(s.meta, 'utf8')).finished === true } catch { /* not written yet */ }
+  }
+  // ponytail: no bookkeeping (another Claude version): done once the transcript is still for 10 min
+  if (!s.file || Date.now() - s.at < 600_000) return false
+  try { return Date.now() - (await stat(s.file)).mtimeMs > 600_000 } catch { return true }
+}
+// Claude always sends the call id, which pairs a spawn with its return
+const isSpawn = (e) => (e.tool === 'Agent' || e.tool === 'Task') && !!e.terminalId && typeof e.callId === 'string'
 
 // Which orchestration message an agent's shell command sends, if any.
 export function kindOf(command) {
