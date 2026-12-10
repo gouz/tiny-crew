@@ -10,6 +10,22 @@ An Orca sidebar panel that shows the agents working on your project as tiny 3D c
 - Click an agent (or its tag) for its last 10 actions and a **Go to terminal** button.
 - Six worlds: Shop, Skate, Dungeon, Forest, Arcade, Arena. Pick one in the panel or in Settings → Tiny Crew.
 
+## Install
+
+Needs Orca 1.4.259 or newer.
+
+**From Orca:** open Settings → Plugins, choose **Add plugin**, then **From a Git URL…**, paste
+`https://github.com/gouz/tiny-crew` and choose **Install**. Orca takes the newest version tag.
+
+**From the command line:**
+
+```sh
+orca plugin install gouz/tiny-crew
+```
+
+Orca then lists the access below and asks you to approve it before the plugin runs. Once approved,
+open the **Tiny Crew** panel from the right sidebar.
+
 ## Access it asks for
 
 | Capability | Used for |
