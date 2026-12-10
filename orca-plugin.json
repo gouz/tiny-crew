@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "tiny-crew",
   "name": "Tiny Crew",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A tiny 3D diorama of your project: each agent is a Kenney Mini character at work, with what it is doing and its token use.",
   "engines": {
     "orca": ">=1.4.259"
@@ -21,6 +21,9 @@
     "hooks": [
       {
         "event": "agent.tool.after"
+      },
+      {
+        "event": "agent.prompt.before"
       }
     ],
     "settings": [

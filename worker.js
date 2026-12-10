@@ -1,13 +1,31 @@
 // Gathers the agents of every workspace (worktree) of the focused workspace's project,
-// with their token use (session history) and the last tool each one ran.
+// with their token use (session history), the last tool each one ran, and who talks to whom.
 export default function activate(orca) {
   const call = (method, params = {}) => orca.host.call(method, params)
+
+  // worker terminal -> coordinator terminal, learnt from dispatches, questions and reports
+  const coordinators = new Map()
+  const linker = createLinker(({ from, to, kind }) => {
+    if (kind === 'task' || kind === 'answer') coordinators.set(to, from)
+    if (kind === 'question' || kind === 'done') coordinators.set(from, to)
+    if (coordinators.size > 200) coordinators.delete(coordinators.keys().next().value)
+    try { orca.panels.post('interaction', { from, to, kind, at: Date.now() }) }
+    catch (err) { orca.log('interaction post failed: ' + err.message) }
+  })
+  // Orca is about to hand a message to an agent. Only the fact and the target are kept, never the
+  // prompt text. Nothing is returned, so the prompt goes on unchanged and at once.
+  // Any kind (orchestration, launch, driving): a link still needs an orca command from another agent.
+  orca.hooks.on('agent.prompt.before', (e) => {
+    if (e.terminalId) linker.prompt(e.terminalId)
+  })
 
   // terminalId -> last 10 { text, at }, newest last; ponytail: in memory, lost when the idle worker stops (the panel keeps its own copy)
   const activity = new Map()
   let pending = null
   orca.hooks.on('agent.tool.after', (e) => {
     if (!e.terminalId) return
+    const kind = e.tool === 'Bash' ? kindOf(e.input?.command) : null
+    if (kind) linker.command(e.terminalId, kind)
     const list = activity.get(e.terminalId) ?? []
     list.push({ text: describe(e.tool, e.input), at: Date.now() })
     activity.delete(e.terminalId) // re-insert so the Map stays ordered by last use
@@ -47,11 +65,49 @@ export default function activate(orca) {
             ...a, workspaceId: w.id, workspace: w.name, branch: w.branch,
             tokens: s?.totalTokens ?? null, messages: s?.messageCount ?? null,
             activity: activity.get(a.terminalId) ?? [],
+            coordinator: coordinators.get(a.terminalId) ?? null,
           }
         }))
         .catch(() => []))) // a workspace closed meanwhile: skip it
     return { agents: lists.flat() }
   })
+}
+
+// Which orchestration message an agent's shell command sends, if any.
+export function kindOf(command) {
+  const c = String(command ?? '')
+  const sub = c.match(/\borchestration\s+([a-z_-]+)/)?.[1]
+  if (sub) {
+    if (sub === 'worker-start' || sub === 'dispatch') return 'task'
+    if (sub === 'ask') return 'question'
+    if (sub === 'reply') return 'answer'
+    if (sub === 'send') return 'message'
+    if (/^worker[_-]?done$/.test(sub)) return 'done'
+    return null // inbox, check, worker-read…: no message to anyone
+  }
+  return /\borca\s+terminal\s+send\b/.test(c) ? 'message' : null
+}
+
+// Pairs "agent S ran an orchestration command" with "Orca handed a message to terminal T", in
+// either order, within a window. Orca names no sender, so this is a deduction: two agents sending
+// at the same moment can be paired the wrong way round.
+export function createLinker(onLink, { windowMs = 20_000, now = Date.now } = {}) {
+  const cmds = [], prompts = []
+  function match() {
+    const t = now()
+    for (const list of [cmds, prompts]) while (list.length && t - list[0].at > windowMs) list.shift()
+    for (let i = 0; i < prompts.length; i++) {
+      const j = cmds.findIndex((c) => c.from !== prompts[i].to)
+      if (j < 0) continue
+      const [c] = cmds.splice(j, 1)
+      const [p] = prompts.splice(i--, 1)
+      onLink({ from: c.from, to: p.to, kind: c.kind })
+    }
+  }
+  return {
+    command(from, kind) { cmds.push({ from, kind, at: now() }); match() },
+    prompt(to) { prompts.push({ to, at: now() }); match() },
+  }
 }
 
 const str = (v) => redact(String(v ?? '')) // mask first, cut after: a cut secret no longer matches

@@ -39,6 +39,9 @@
       #card[hidden] { display: none; }
       #card h2 { margin: 0 22px 2px 0; font-size: 13px; overflow-wrap: anywhere; }
       #card .meta { opacity: .7; margin-bottom: 8px; }
+      #card .crew { margin: -4px 0 8px; font-style: italic; }
+      #card .crew:empty { display: none; }
+      .tag.talking { outline: 2px solid var(--orca-primary); }
       #card .now { font-weight: 600; margin-bottom: 6px; overflow-wrap: anywhere; }
       #card ol { margin: 0; padding: 0; list-style: none; max-height: 160px; overflow: auto; }
       #card li { display: flex; gap: 8px; padding: 2px 0; opacity: .85; }
@@ -62,12 +65,13 @@
     <div id="empty">Loading…</div>
     <div id="card" hidden role="dialog" aria-label="Agent details">
       <button id="close" aria-label="Close">×</button>
-      <h2></h2><div class="meta"></div><div class="now"></div><ol></ol>
+      <h2></h2><div class="meta"></div><div class="crew"></div><div class="now"></div><ol></ol>
       <button id="goto">Go to terminal</button>
     </div>
     <script type="module">
       import * as THREE from './vendor/three.js'
       import { WORLDS, DECOR_SLOTS, STRAY_TILES, CHARACTERS } from './worlds.js'
+      import { createNav } from './nav.js'
 
       const view = document.getElementById('view')
       const empty = document.getElementById('empty')
@@ -88,8 +92,16 @@
       sun.shadow.mapSize.set(2048, 2048)
       sun.shadow.radius = 4
       sun.shadow.bias = -0.0005
-      Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7 })
       scene.add(sun)
+
+      // Ground size for n agents: desks 1.5 apart, a 1.5-wide aisle on the right for the rest corner,
+      // decor round the edges. Odd sizes keep the floor tiles on whole coordinates. 7×5 holds 6.
+      const odd = (x) => 2 * Math.ceil((x - 1) / 2) + 1
+      function layout(n) {
+        const cols = Math.max(3, Math.ceil(Math.sqrt(n))), rows = Math.max(2, Math.ceil(n / cols))
+        return { cols, w: odd(cols * 1.5 + 2.5), d: odd(rows * 1.5 + 2) }
+      }
+      let size = layout(0)
 
       // Kenney preview look: perspective, narrow lens, from the front and a bit to the right
       const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100)
@@ -105,14 +117,14 @@
       controls.addEventListener('start', () => { moved = true })
       controls.addEventListener('change', () => {
         // keep the pivot over the diorama so panning can't lose it
-        controls.target.x = THREE.MathUtils.clamp(controls.target.x, -5, 5)
-        controls.target.z = THREE.MathUtils.clamp(controls.target.z, -4, 4)
+        controls.target.x = THREE.MathUtils.clamp(controls.target.x, -size.w / 2 - 1.5, size.w / 2 + 1.5)
+        controls.target.z = THREE.MathUtils.clamp(controls.target.z, -size.d / 2 - 1.5, size.d / 2 + 1.5)
         controls.target.y = TARGET.y
       })
       function fitView() {
-        // distance that fits ~8.6 units across and ~5 up, whichever is tighter
+        // distance that fits the ground (~1.23 × its width across, its depth up), whichever is tighter
         const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
-        const dist = Math.max(2.5 / tanV, 4.3 / (tanV * camera.aspect))
+        const dist = Math.max(size.d / 2 / tanV, size.w * 0.614 / (tanV * camera.aspect))
         controls.target.copy(TARGET)
         camera.position.copy(TARGET).addScaledVector(DIR, dist)
         controls.update()
@@ -137,15 +149,20 @@
         return cache.get(id)
       }
       const shadows = (o) => o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true })
-      async function place(group, id, x, z, rotY = 0) {
+      async function place(group, id, x, z, rotY = 0, solid = true) {
         const obj = (await load(id)).scene.clone()
         obj.position.set(x, 0, z)
         obj.rotation.y = rotY
         shadows(obj)
         group.add(obj)
+        if (solid && group === room) { // a prop of the current world: agents walk around it
+          obj.updateMatrixWorld(true)
+          nav.add(new THREE.Box3().setFromObject(obj))
+        }
         return obj
       }
 
+      const nav = createNav()
       // ---------- world ----------
       const hash = (s) => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0
       let world, room = new THREE.Group()
@@ -154,13 +171,13 @@
       // a step that throws (a model that fails to load…) must not block every later one
       const queue = (step) => (syncing = syncing.then(step).catch(report))
       const desks = [] // where each desk's agent stands
-      const REST = new THREE.Vector3(2.7, 0, -1.4)
+
+      const restSpot = () => new THREE.Vector3(size.w / 2 - 0.8, 0, -size.d / 2 + 1.1)
 
       function deskSpot(i) {
         while (desks.length <= i) {
           const n = desks.length
-          // ponytail: 3 rows of 3 fill the ground; past 9 agents desks spill out, grow it if that happens
-          const x = -2.1 + (n % 3) * 1.5, z = -0.9 + Math.floor(n / 3) * 1.5
+          const x = -size.w / 2 + 1.4 + (n % size.cols) * 1.5, z = -size.d / 2 + 1.6 + Math.floor(n / size.cols) * 1.5
           place(room, world.desk, x, z)
           desks.push(new THREE.Vector3(x, 0, z - 0.6)) // behind the desk, facing the camera
         }
@@ -168,28 +185,41 @@
       }
 
       // queued behind any sync in flight, so no avatar of the old world spawns after the switch
-      const buildWorld = (key) => queue(() => rebuild(key))
-      function rebuild(key) {
+      const buildWorld = (key) => queue(() => {
         world = WORLDS[key] ?? WORLDS.shop
+        size = layout(avatars.size) // a world switch is also when the room may shrink back
+        buildRoom()
+        refresh()
+      })
+      function buildRoom() {
         scene.remove(room)
         room = new THREE.Group()
         scene.add(room)
         desks.length = 0
-        const tile = (x, z) => place(room, world.floor[hash(x * 13 + z) % world.floor.length], x, z)
-        for (let x = -3; x <= 3; x++) for (let z = -2; z <= 2; z++) tile(x, z)
-        for (const [x, z] of STRAY_TILES) tile(x, z)
+        nav.reset(size.w, size.d)
+        const sx = size.w / 7, sz = size.d / 5 // decor and stray tiles were laid out for 7×5
+        const half = Math.max(size.w, size.d) / 2 + 3
+        Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half })
+        sun.shadow.camera.updateProjectionMatrix()
+        const tile = (x, z) => place(room, world.floor[hash(x * 13 + z) % world.floor.length], x, z, 0, false)
+        for (let i = 0; i < size.w; i++) for (let j = 0; j < size.d; j++) tile(i - (size.w - 1) / 2, j - (size.d - 1) / 2)
+        for (const [x, z] of STRAY_TILES) tile(Math.round(x * sx), Math.round(z * sz))
         if (world.ground) {
-          const g = new THREE.Mesh(new THREE.PlaneGeometry(7, 5), new THREE.MeshStandardMaterial({ color: world.ground }))
+          const g = new THREE.Mesh(new THREE.PlaneGeometry(size.w, size.d), new THREE.MeshStandardMaterial({ color: world.ground }))
           g.rotation.x = -Math.PI / 2
           g.position.y = 0.01
           g.receiveShadow = true
           room.add(g)
         }
-        world.decor.forEach((id, i) => DECOR_SLOTS[i] && place(room, id, ...DECOR_SLOTS[i]))
-        place(room, world.rest, REST.x + 0.3, REST.z - 0.7)
-        // characters belong to the world: respawn them
+        world.decor.forEach((id, i) => {
+          const slot = DECOR_SLOTS[i]
+          if (slot) place(room, id, slot[0] * sx, slot[1] * sz, slot[2])
+        })
+        const rest = restSpot()
+        place(room, world.rest, rest.x + 0.3, rest.z - 0.7)
+        // desks moved: everyone walks back in
         for (const [key, a] of avatars) { despawn(a); avatars.delete(key) }
-        refresh()
+        if (!moved) fitView()
       }
 
       // ---------- agents ----------
@@ -221,7 +251,7 @@
         const clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]))
         return { key, obj, mixer: new THREE.AnimationMixer(obj), clips, tag, desk }
       }
-      function despawn(a) { scene.remove(a.obj); a.tag.remove() }
+      function despawn(a) { scene.remove(a.obj); a.tag.remove(); if (a.link) scene.remove(a.link) }
 
       function play(a, name) {
         if (a.anim === name) return
@@ -242,11 +272,13 @@
       function label(a) {
         const ag = a.data
         const act = actions(ag).at(-1)
-        const doing = ag.state === 'working' ? (act?.text ?? 'Working') : NEEDS_YOU[ag.state] ?? ag.state
+        const doing = a.visit ? `${SAY[a.visit.kind]} → ${a.visit.to.title}`
+          : ag.state === 'working' ? (act?.text ?? 'Working') : NEEDS_YOU[ag.state] ?? ag.state
         const line2 = [doing, fmtTokens(ag.tokens), fmtSince(ag.stateStartedAt)].filter(Boolean).join(' · ')
-        if (a.line2 === line2 && a.state === ag.state) return
+        if (a.line2 === line2 && a.state === ag.state && a.talking === !!a.visit) return
+        a.talking = !!a.visit
         a.line2 = line2
-        a.tag.className = 'tag ' + ag.state + (a.key === selected ? ' selected' : '')
+        a.tag.className = 'tag ' + ag.state + (a.key === selected ? ' selected' : '') + (a.visit ? ' talking' : '')
         a.tag.replaceChildren(Object.assign(document.createElement('b'), { textContent: a.title }),
           Object.assign(document.createElement('small'), { textContent: line2 }))
         a.tag.title = [
@@ -259,6 +291,10 @@
 
       const sync = (list) => queue(() => apply(list))
       async function apply(list) {
+        const need = layout(list.length)
+        // ponytail: grows only while the panel is open (no reshuffle each time one agent leaves);
+        // it shrinks back on the next world switch
+        if (need.w > size.w || need.d > size.d) { size = need; buildRoom() }
         const seen = new Set()
         const multi = new Set(list.map((ag) => ag.workspaceId)).size > 1
         for (const [i, ag] of list.entries()) {
@@ -276,7 +312,7 @@
           a.title = (ag.task?.title || ag.title || ag.agent || 'agent') + (multi ? ' · ' + ag.workspace : '')
           a.state = ag.state
           a.target = ag.state === 'done'
-            ? REST.clone().add(new THREE.Vector3((a.desk % 3) * 0.45 - 0.45, 0, Math.floor(a.desk / 3) * 0.45 + 0.3))
+            ? restSpot().add(new THREE.Vector3((a.desk % 3) * 0.45 - 0.45, 0, Math.floor(a.desk / 3) * 0.45 + 0.3))
             : deskSpot(a.desk)
           a.line2 = null
           label(a)
@@ -300,6 +336,26 @@
       // ponytail: re-list on every status event instead of patching rows; fine for a handful of agents
       orca.on('workspace.changed', refresh)
       orca.on('agent.status.changed', refresh)
+      // ---------- interactions: an agent walks over to the one it messages ----------
+      const SAY = { task: '📋 Task', question: '❓ Question', answer: '✅ Answer', message: '💬 Message', done: '🏁 Done' }
+      const byTerminal = (id) => id ? [...avatars.values()].find((a) => a.data?.terminalId === id) : undefined
+      orca.plugin.on('interaction', interact)
+      function interact(ev) {
+        const from = byTerminal(ev?.from), to = byTerminal(ev?.to)
+        if (!from || !to || from === to || !SAY[ev.kind]) return
+        from.visit = { to, kind: ev.kind, until: 0 } // a newer message replaces the current visit
+        if (ev.kind === 'task' || ev.kind === 'answer') to.data.coordinator ??= from.data.terminalId
+        if (ev.kind === 'question' || ev.kind === 'done') from.data.coordinator ??= to.data.terminalId
+        label(from)
+      }
+      // where a visitor stands: beside the other agent, on the side it comes from
+      const visitSpot = (a) => {
+        const o = a.visit.to.obj.position
+        return o.clone().add(new THREE.Vector3(a.obj.position.x < o.x ? -0.5 : 0.5, 0, 0.15))
+      }
+      const visiting = (a) => a.visit && avatars.get(a.visit.to.key) === a.visit.to // the other one may have left or respawned
+      const goalOf = (a) => (visiting(a) ? visitSpot(a) : a.target)
+
       orca.plugin.on('activity', (map) => {
         for (const [id, list] of Object.entries(map ?? {})) if (Array.isArray(list)) activity[id] = list
       })
@@ -320,10 +376,16 @@
         const ag = a.data, list = actions(ag)
         goto.hidden = !ag.terminalId
         card.querySelector('h2').textContent = a.title
+        const boss = byTerminal(ag.coordinator)
+        const crew = [...avatars.values()].filter((o) => o !== a && ag.terminalId && o.data?.coordinator === ag.terminalId)
         card.querySelector('.meta').textContent = [
           ag.agent ?? 'agent', `${ag.workspace}${ag.branch ? ' · ' + ag.branch : ''}`,
           ag.tokens != null && `${fmtTokens(ag.tokens)} · ${ag.messages} msg`,
         ].filter(Boolean).join(' — ')
+        card.querySelector('.crew').textContent = [
+          boss && `Delegated by ${boss.title}`,
+          crew.length && `Coordinates ${crew.map((o) => o.title).join(', ')}`,
+        ].filter(Boolean).join(' · ')
         card.querySelector('.now').textContent = ag.state === 'working'
           ? `Working for ${fmtSince(ag.stateStartedAt)}${list.length ? ': ' + list.at(-1).text : ''}`
           : `${ag.state === 'done' ? 'Done' : 'Needs you'} since ${fmtSince(ag.stateStartedAt)}`
@@ -374,24 +436,79 @@
       applySetting()
 
       // ---------- loop ----------
+      const SPEED = 1.2, TURN = 6 // units/s, rad/s: turning at a capped rate draws curves
+      const want = new THREE.Vector3(), push = new THREE.Vector3()
+      function walk(a, dt) {
+        const pos = a.obj.position
+        const goal = goalOf(a)
+        const goalKey = goal.x.toFixed(1) + ',' + goal.z.toFixed(1) + ':' + nav.version
+        if (a.goalKey !== goalKey) { a.goalKey = goalKey; a.path = nav.findPath(pos, goal); a.heading ??= a.obj.rotation.y }
+        const wp = a.path[0]
+        if (!wp) return
+        const last = a.path.length === 1
+        const dist = want.subVectors(wp, pos).setY(0).length()
+        if (dist < (last ? 0.05 : 0.3)) { a.path.shift(); if (last) pos.copy(wp); return }
+        want.normalize()
+        // keep apart from the others, and pass on the right when face to face
+        for (const o of avatars.values()) {
+          if (o === a) continue
+          push.subVectors(pos, o.obj.position).setY(0)
+          const l = push.length()
+          if (l > 0.001 && l < 0.5) {
+            push.multiplyScalar((0.5 - l) / (0.5 * l))
+            want.addScaledVector(push, 1.5).add(new THREE.Vector3(-push.z, 0, push.x).multiplyScalar(0.8))
+          }
+        }
+        const aim = Math.atan2(want.x, want.z)
+        let turn = Math.atan2(Math.sin(aim - a.heading), Math.cos(aim - a.heading))
+        if (last && dist < 0.4) a.heading = aim // settle onto the spot instead of circling it
+        else a.heading += THREE.MathUtils.clamp(turn, -TURN * dt, TURN * dt)
+        a.obj.rotation.y = a.heading
+        const step = SPEED * dt * Math.max(0.05, Math.cos(turn)) // slow in tight turns, nearly pivot when the goal is behind
+        pos.x += Math.sin(a.heading) * Math.min(step, dist)
+        pos.z += Math.cos(a.heading) * Math.min(step, dist)
+      }
+
+      // a dashed line on the floor from each worker to its coordinator
+      const linkMaterial = new THREE.LineDashedMaterial({ color: 0xffffff, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.55 })
+      function link(a) {
+        const boss = byTerminal(a.data.coordinator)
+        if (!boss || boss === a) { if (a.link) { scene.remove(a.link); a.link = null } return }
+        if (!a.link) {
+          a.link = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), linkMaterial)
+          scene.add(a.link)
+        }
+        const pos = a.link.geometry.attributes.position
+        pos.setXYZ(0, a.obj.position.x, 0.04, a.obj.position.z)
+        pos.setXYZ(1, boss.obj.position.x, 0.04, boss.obj.position.z)
+        pos.needsUpdate = true
+        a.link.computeLineDistances()
+        a.link.geometry.computeBoundingSphere()
+      }
+
       const timer = new THREE.Timer()
       const p = new THREE.Vector3()
       renderer.setAnimationLoop((time) => {
         timer.update(time)
         const dt = Math.min(timer.getDelta(), 0.1)
+        const now = performance.now()
         for (const a of avatars.values()) {
           if (!a.target) continue
-          const d = p.subVectors(a.target, a.obj.position).setY(0)
-          const dist = d.length()
-          // ponytail: straight-line walking, add a grid path if agents clipping through desks bothers anyone
-          if (dist > 0.05) {
-            a.obj.rotation.y = Math.atan2(d.x, d.z)
-            a.obj.position.addScaledVector(d.normalize(), Math.min(1.2 * dt, dist))
+          if (a.visit && !visiting(a)) { a.visit = null; label(a) }
+          walk(a, dt)
+          if (a.path.length) {
             play(a, 'walk')
+          } else if (a.visit) {
+            a.visit.until ||= now + 2500 // talk for 2.5 s once there, then walk back
+            const o = a.visit.to.obj.position
+            a.obj.rotation.y = a.heading = Math.atan2(o.x - a.obj.position.x, o.z - a.obj.position.z)
+            play(a, a.visit.kind === 'answer' || a.visit.kind === 'done' ? 'emote-yes' : 'interact-left')
+            if (now > a.visit.until) { a.visit = null; label(a) }
           } else {
-            a.obj.rotation.y = a.state === 'done' ? -0.6 : 0 // face the camera
+            a.obj.rotation.y = a.heading = a.state === 'done' ? -0.6 : 0 // face the camera
             play(a, ANIM[a.state] ?? 'idle')
           }
+          link(a)
           a.mixer.update(dt)
           p.copy(a.obj.position).setY(0.95).project(camera)
           a.tag.style.left = ((p.x + 1) / 2) * view.clientWidth + 'px'

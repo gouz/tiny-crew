@@ -6,6 +6,8 @@ An Orca sidebar panel that shows the agents working on your project as tiny 3D c
 
 - Every agent of every worktree of the focused project gets a character and a work spot.
 - **working**: busy at its spot · **blocked / waiting**: shakes its head, tag in orange · **done**: walks to the rest corner.
+- Agents walk round the furniture and each other (grid A* plus steering), and the room grows when more agents show up.
+- When one agent messages another through Orca orchestration (a task, a question, an answer, a report), it walks over to it with a bubble, then back. A dashed line ties each worker to its coordinator, and the details card says who delegated to whom.
 - Each tag shows what the agent is doing (last tool call), its tokens and how long it has been in that state.
 - Click an agent (or its tag) for its last 10 actions and a **Go to terminal** button.
 - Six worlds: Shop, Skate, Dungeon, Forest, Arcade, Arena. Pick one in the panel or in Settings → Tiny Crew.
@@ -36,6 +38,7 @@ open the **Tiny Crew** panel from the right sidebar.
 | `settings:own` | remembering the world |
 | `workspace:write` | the Go to terminal button (`terminal.focus` only) |
 | hook `agent.tool.after` | the "what is it doing" line (observe only, agents never wait on it) |
+| hook `agent.prompt.before` | seeing that Orca hands a message to an agent: only the target terminal is kept, never the text; the hook returns at once so the prompt goes on unchanged |
 
 Nothing leaves the machine. Shell commands and search patterns shown on tags are cut short and
 what looks like a credential (tokens, passwords, `Bearer …`, `user:pass@`) is masked first; the
@@ -46,7 +49,7 @@ masking is a heuristic, so mind what is on screen before you share a screenshot.
 ```sh
 orca plugin validate .
 orca plugin dev watch .
-node --test test/          # the worker's tool summaries and credential masking
+node --test test/          # pathfinding, the worker's tool summaries and credential masking
 ```
 
 `panel/vendor/three.js` is three.js 0.187 with `GLTFLoader`, `SkeletonUtils` and `OrbitControls`, bundled with esbuild
