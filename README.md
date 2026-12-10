@@ -1,0 +1,36 @@
+# Tiny Crew
+
+An Orca sidebar panel that shows the agents working on your project as tiny 3D characters in a diorama.
+
+- Every agent of every worktree of the focused project gets a character and a work spot.
+- **working**: busy at its spot · **blocked / waiting**: shakes its head, tag in orange · **done**: walks to the rest corner.
+- Each tag shows what the agent is doing (last tool call), its tokens and how long it has been in that state.
+- Click an agent (or its tag) for its last 10 actions and a **Go to terminal** button.
+- Six worlds: Shop, Skate, Dungeon, Forest, Arcade, Arena. Pick one in the panel or in Settings → Tiny Crew.
+
+## Access it asks for
+
+| Capability | Used for |
+| --- | --- |
+| `workspace:read`, `agent:read` | listing the project's worktrees and their agents |
+| `history:read` | token and message counts of each agent's session |
+| `settings:own` | remembering the world |
+| `workspace:write` | the Go to terminal button (`terminal.focus` only) |
+| hook `agent.tool.after` | the "what is it doing" line (observe only, agents never wait on it) |
+
+Nothing leaves the machine.
+
+## Develop
+
+```sh
+orca plugin validate .
+orca plugin dev watch .
+```
+
+`panel/vendor/three.js` is three.js 0.187 with `GLTFLoader` and `SkeletonUtils`, bundled with esbuild
+because panels have no network and no bare imports.
+
+## Credits
+
+- 3D models: [Kenney](https://kenney.nl) Mini Characters, Mini Shop, Mini Skate, Mini Dungeon, Mini Forest, Mini Arcade, Mini Arena (CC0, see `panel/assets/LICENSE-kenney.txt`).
+- [three.js](https://threejs.org) (MIT, see `panel/vendor/LICENSE-three.txt`).

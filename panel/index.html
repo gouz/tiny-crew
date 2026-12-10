@@ -1,0 +1,362 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      body {
+        font: 12px system-ui, sans-serif;
+        color: var(--orca-foreground);
+        background: var(--orca-background);
+      }
+      #view { position: absolute; inset: 0; }
+      canvas { display: block; }
+      .tag {
+        position: absolute; transform: translate(-50%, -100%);
+        padding: 3px 7px; border-radius: 7px; white-space: nowrap; cursor: default;
+        background: var(--orca-popover); color: var(--orca-popover-foreground);
+        border: 1px solid var(--orca-border, transparent); font-size: 11px; line-height: 1.35;
+        box-shadow: 0 2px 6px rgb(0 0 0 / .25);
+      }
+      .tag b { font-weight: 600; }
+      .tag b::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 5px; background: var(--dot); }
+      .tag small { display: block; opacity: .7; font-size: 10px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+      .tag.working { --dot: #3fb950; }
+      .tag.blocked, .tag.waiting { --dot: #f0883e; outline: 2px solid #f0883e; }
+      .tag.done { --dot: #8b949e; opacity: .75; }
+      #world {
+        position: absolute; top: 8px; right: 8px; font: inherit; padding: 2px 4px; border-radius: 6px;
+        background: var(--orca-secondary); color: var(--orca-secondary-foreground); border: 1px solid var(--orca-border, transparent);
+      }
+      .tag { cursor: pointer; }
+      .tag.selected { outline: 2px solid var(--orca-primary); }
+      #card {
+        position: absolute; left: 8px; bottom: 8px; width: min(320px, calc(100% - 16px)); box-sizing: border-box;
+        padding: 10px 12px; border-radius: 10px; background: var(--orca-popover); color: var(--orca-popover-foreground);
+        border: 1px solid var(--orca-border, transparent); box-shadow: 0 4px 16px rgb(0 0 0 / .35);
+      }
+      #card[hidden] { display: none; }
+      #card h2 { margin: 0 22px 2px 0; font-size: 13px; overflow-wrap: anywhere; }
+      #card .meta { opacity: .7; margin-bottom: 8px; }
+      #card .now { font-weight: 600; margin-bottom: 6px; overflow-wrap: anywhere; }
+      #card ol { margin: 0; padding: 0; list-style: none; max-height: 160px; overflow: auto; }
+      #card li { display: flex; gap: 8px; padding: 2px 0; opacity: .85; }
+      #card li span:first-child { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #card li span:last-child { opacity: .6; }
+      #goto {
+        margin-top: 8px; padding: 4px 10px; border-radius: 6px; border: 0; cursor: pointer; font: inherit;
+        background: var(--orca-primary); color: var(--orca-primary-foreground);
+      }
+      #goto:disabled { opacity: .5; cursor: default; }
+      #close { position: absolute; top: 6px; right: 6px; border: 0; background: none; color: inherit; font-size: 15px; cursor: pointer; }
+      #empty { position: absolute; bottom: 10px; width: 100%; text-align: center; color: var(--orca-muted-foreground, inherit); }
+    </style>
+  </head>
+  <body>
+    <div id="view"></div>
+    <select id="world" aria-label="World"></select>
+    <div id="empty">Loading…</div>
+    <div id="card" hidden role="dialog" aria-label="Agent details">
+      <button id="close" aria-label="Close">×</button>
+      <h2></h2><div class="meta"></div><div class="now"></div><ol></ol>
+      <button id="goto">Go to terminal</button>
+    </div>
+    <script type="module">
+      import * as THREE from './vendor/three.js'
+      import { WORLDS, DECOR_SLOTS, STRAY_TILES, CHARACTERS } from './worlds.js'
+
+      const view = document.getElementById('view')
+      const empty = document.getElementById('empty')
+      const picker = document.getElementById('world')
+
+      // ---------- scene ----------
+      const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+      renderer.setPixelRatio(devicePixelRatio)
+      renderer.shadowMap.enabled = true
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap
+      view.appendChild(renderer.domElement)
+
+      const scene = new THREE.Scene()
+      scene.add(new THREE.HemisphereLight(0xfff6ec, 0x6a6a80, 1.8))
+      const sun = new THREE.DirectionalLight(0xfff1dc, 2.4)
+      sun.position.set(3, 9, 5)
+      sun.castShadow = true
+      sun.shadow.mapSize.set(2048, 2048)
+      sun.shadow.radius = 4
+      sun.shadow.bias = -0.0005
+      Object.assign(sun.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7 })
+      scene.add(sun)
+
+      // Kenney preview look: perspective, narrow lens, from the front and a bit to the right
+      const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 100)
+      const TARGET = new THREE.Vector3(0, 0.3, 0.2)
+      const DIR = new THREE.Vector3(0.42, 0.62, 1).normalize()
+      function resize() {
+        const w = view.clientWidth, h = view.clientHeight
+        renderer.setSize(w, h)
+        camera.aspect = w / h
+        // distance that fits ~8.6 units across and ~5 up, whichever is tighter
+        const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))
+        const dist = Math.max(2.5 / tanV, 4.3 / (tanV * camera.aspect))
+        camera.position.copy(TARGET).addScaledVector(DIR, dist)
+        camera.lookAt(TARGET)
+        camera.updateProjectionMatrix()
+      }
+      new ResizeObserver(resize).observe(view)
+      resize()
+
+      // ---------- assets ----------
+      const loader = new THREE.GLTFLoader()
+      const cache = new Map()
+      const load = (id) => {
+        if (!cache.has(id)) cache.set(id, loader.loadAsync(`assets/${id}.glb`))
+        return cache.get(id)
+      }
+      const shadows = (o) => o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true })
+      async function place(group, id, x, z, rotY = 0) {
+        const obj = (await load(id)).scene.clone()
+        obj.position.set(x, 0, z)
+        obj.rotation.y = rotY
+        shadows(obj)
+        group.add(obj)
+        return obj
+      }
+
+      // ---------- world ----------
+      const hash = (s) => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0
+      let world, room = new THREE.Group()
+      let syncing = Promise.resolve() // serialises world rebuilds and agent syncs
+      const desks = [] // where each desk's agent stands
+      const REST = new THREE.Vector3(2.7, 0, -1.4)
+
+      function deskSpot(i) {
+        while (desks.length <= i) {
+          const n = desks.length
+          // ponytail: 3 rows of 3 fill the ground; past 9 agents desks spill out, grow it if that happens
+          const x = -2.1 + (n % 3) * 1.5, z = -0.9 + Math.floor(n / 3) * 1.5
+          place(room, world.desk, x, z)
+          desks.push(new THREE.Vector3(x, 0, z - 0.6)) // behind the desk, facing the camera
+        }
+        return desks[i]
+      }
+
+      // queued behind any sync in flight, so no avatar of the old world spawns after the switch
+      const buildWorld = (key) => (syncing = syncing.then(() => rebuild(key)))
+      function rebuild(key) {
+        world = WORLDS[key] ?? WORLDS.shop
+        scene.remove(room)
+        room = new THREE.Group()
+        scene.add(room)
+        desks.length = 0
+        const tile = (x, z) => place(room, world.floor[hash(x * 13 + z) % world.floor.length], x, z)
+        for (let x = -3; x <= 3; x++) for (let z = -2; z <= 2; z++) tile(x, z)
+        for (const [x, z] of STRAY_TILES) tile(x, z)
+        if (world.ground) {
+          const g = new THREE.Mesh(new THREE.PlaneGeometry(7, 5), new THREE.MeshStandardMaterial({ color: world.ground }))
+          g.rotation.x = -Math.PI / 2
+          g.position.y = 0.01
+          g.receiveShadow = true
+          room.add(g)
+        }
+        world.decor.forEach((id, i) => DECOR_SLOTS[i] && place(room, id, ...DECOR_SLOTS[i]))
+        place(room, world.rest, REST.x + 0.3, REST.z - 0.7)
+        // characters belong to the world: respawn them
+        for (const [key, a] of avatars) { despawn(a); avatars.delete(key) }
+        refresh()
+      }
+
+      // ---------- agents ----------
+      const ANIM = { working: 'interact-right', blocked: 'emote-no', waiting: 'emote-no', done: 'idle' }
+      const avatars = new Map() // key -> avatar
+      const charOf = new Map() // key -> character model, for this panel's lifetime
+      const activity = {} // terminalId -> last 10 { text, at }, from the worker's posts
+      const actions = (ag) => activity[ag.terminalId] ?? ag.activity ?? []
+
+      async function spawn(key, desk) {
+        if (!charOf.has(key)) {
+          // random, avoiding models already on screen while some are left; kept across world switches
+          const taken = new Set(charOf.values())
+          const free = CHARACTERS.filter((c) => !taken.has(c))
+          const pool = free.length ? free : CHARACTERS
+          charOf.set(key, pool[Math.floor(Math.random() * pool.length)])
+        }
+        const gltf = await load(charOf.get(key))
+        const obj = THREE.cloneSkinned(gltf.scene)
+        shadows(obj)
+        obj.position.copy(deskSpot(desk)).setX(obj.position.x + 3) // walk in from the right
+        scene.add(obj)
+        const tag = document.createElement('div')
+        tag.onclick = () => select(key)
+        document.body.appendChild(tag)
+        const clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]))
+        return { key, obj, mixer: new THREE.AnimationMixer(obj), clips, tag, desk }
+      }
+      function despawn(a) { scene.remove(a.obj); a.tag.remove() }
+
+      function play(a, name) {
+        if (a.anim === name) return
+        const next = a.mixer.clipAction(a.clips[name] ?? a.clips.idle)
+        next.reset().fadeIn(0.2).play()
+        a.action?.fadeOut(0.2)
+        a.action = next
+        a.anim = name
+      }
+
+      const fmtTokens = (n) => n == null ? '' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M tok' : n >= 1e3 ? Math.round(n / 1e3) + 'k tok' : n + ' tok'
+      const fmtSince = (ms) => {
+        const s = Math.max(0, (Date.now() - ms) / 1000)
+        return s < 60 ? Math.round(s) + 's' : s < 3600 ? Math.round(s / 60) + 'm' : Math.round(s / 3600) + 'h'
+      }
+      const NEEDS_YOU = { blocked: 'needs you', waiting: 'needs you', done: 'done' }
+
+      function label(a) {
+        const ag = a.data
+        const act = actions(ag).at(-1)
+        const doing = ag.state === 'working' ? (act?.text ?? 'Working') : NEEDS_YOU[ag.state] ?? ag.state
+        const line2 = [doing, fmtTokens(ag.tokens), fmtSince(ag.stateStartedAt)].filter(Boolean).join(' · ')
+        if (a.line2 === line2 && a.state === ag.state) return
+        a.line2 = line2
+        a.tag.className = 'tag ' + ag.state + (a.key === selected ? ' selected' : '')
+        a.tag.replaceChildren(Object.assign(document.createElement('b'), { textContent: a.title }),
+          Object.assign(document.createElement('small'), { textContent: line2 }))
+        a.tag.title = [
+          `${ag.agent ?? 'agent'} — ${ag.state} for ${fmtSince(ag.stateStartedAt)}`,
+          `${ag.workspace}${ag.branch ? ' (' + ag.branch + ')' : ''}`,
+          ag.tokens != null && `${ag.tokens.toLocaleString()} tokens, ${ag.messages} messages`,
+          act && `Last: ${act.text} (${fmtSince(act.at)} ago)`,
+        ].filter(Boolean).join('\n')
+      }
+
+      const sync = (list) => (syncing = syncing.then(() => apply(list)))
+      async function apply(list) {
+        const seen = new Set()
+        const multi = new Set(list.map((ag) => ag.workspaceId)).size > 1
+        for (const [i, ag] of list.entries()) {
+          const key = ag.workspaceId + ':' + (ag.terminalId ?? ag.sessionId ?? ag.title ?? i)
+          seen.add(key)
+          let a = avatars.get(key)
+          if (!a) {
+            const used = new Set([...avatars.values()].map((v) => v.desk))
+            let desk = 0
+            while (used.has(desk)) desk++
+            a = await spawn(key, desk)
+            avatars.set(key, a)
+          }
+          a.data = ag
+          a.title = (ag.task?.title || ag.title || ag.agent || 'agent') + (multi ? ' · ' + ag.workspace : '')
+          a.state = ag.state
+          a.target = ag.state === 'done'
+            ? REST.clone().add(new THREE.Vector3((a.desk % 3) * 0.45 - 0.45, 0, Math.floor(a.desk / 3) * 0.45 + 0.3))
+            : deskSpot(a.desk)
+          a.line2 = null
+          label(a)
+        }
+        for (const [key, a] of avatars) if (!seen.has(key)) { despawn(a); avatars.delete(key) }
+        showCard()
+        empty.textContent = avatars.size ? '' : 'No agent in this project'
+      }
+
+      async function refresh() {
+        try {
+          sync((await orca.plugin.request('project.agents')).agents)
+        } catch (e) {
+          empty.textContent = (e.code ?? 'error') + ': ' + e.message
+        }
+      }
+      // ponytail: re-list on every status event instead of patching rows; fine for a handful of agents
+      orca.on('workspace.changed', refresh)
+      orca.on('agent.status.changed', refresh)
+      orca.plugin.on('activity', (map) => Object.assign(activity, map))
+      setInterval(() => { for (const a of avatars.values()) label(a); showCard() }, 1000) // local clock only, no host polling
+
+      // ---------- details card: click an avatar or its tag ----------
+      const card = document.getElementById('card')
+      let selected = null // avatar key
+      function select(key) {
+        for (const [k, a] of avatars) a.tag.classList.toggle('selected', k === key)
+        selected = key
+        showCard()
+      }
+      function showCard() {
+        const a = avatars.get(selected)
+        card.hidden = !a
+        if (!a) return
+        const ag = a.data, list = actions(ag)
+        goto.hidden = !ag.terminalId
+        card.querySelector('h2').textContent = a.title
+        card.querySelector('.meta').textContent = [
+          ag.agent ?? 'agent', `${ag.workspace}${ag.branch ? ' · ' + ag.branch : ''}`,
+          ag.tokens != null && `${fmtTokens(ag.tokens)} · ${ag.messages} msg`,
+        ].filter(Boolean).join(' — ')
+        card.querySelector('.now').textContent = ag.state === 'working'
+          ? `Working for ${fmtSince(ag.stateStartedAt)}${list.length ? ': ' + list.at(-1).text : ''}`
+          : `${ag.state === 'done' ? 'Done' : 'Needs you'} since ${fmtSince(ag.stateStartedAt)}`
+        card.querySelector('ol').replaceChildren(...(list.length ? [...list].reverse() : [{ text: 'No tool call seen yet' }]).map((x) => {
+          const li = document.createElement('li')
+          li.append(Object.assign(document.createElement('span'), { textContent: x.text, title: x.text }),
+            Object.assign(document.createElement('span'), { textContent: x.at ? fmtSince(x.at) : '' }))
+          return li
+        }))
+      }
+      document.getElementById('close').onclick = () => select(null)
+      const goto = document.getElementById('goto')
+      goto.onclick = async () => {
+        const id = avatars.get(selected)?.data.terminalId
+        if (!id) return
+        goto.disabled = true
+        try { await orca.plugin.request('terminal.focus', { terminalId: id }) }
+        catch (e) { empty.textContent = (e.code ?? 'error') + ': ' + e.message }
+        finally { goto.disabled = false }
+      }
+      const ray = new THREE.Raycaster(), ndc = new THREE.Vector2()
+      renderer.domElement.addEventListener('click', (e) => {
+        const r = renderer.domElement.getBoundingClientRect()
+        ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1)
+        ray.setFromCamera(ndc, camera)
+        let hit = null, best = Infinity
+        for (const [k, a] of avatars) {
+          const d = ray.intersectObject(a.obj, true)[0]?.distance
+          if (d < best) { best = d; hit = k }
+        }
+        select(hit) // empty ground closes the card
+      })
+
+      // ---------- world picker (also in Settings → Tiny Crew) ----------
+      for (const [key, w] of Object.entries(WORLDS)) picker.add(new Option(w.label, key))
+      picker.onchange = () => orca.settings.set('world', picker.value)
+      async function applySetting() {
+        const key = (await orca.settings.get('world')) ?? 'shop'
+        picker.value = key
+        if (WORLDS[key] !== world) buildWorld(key)
+      }
+      orca.settings.onDidChange(applySetting)
+      applySetting()
+
+      // ---------- loop ----------
+      const clock = new THREE.Clock()
+      const p = new THREE.Vector3()
+      renderer.setAnimationLoop(() => {
+        const dt = Math.min(clock.getDelta(), 0.1)
+        for (const a of avatars.values()) {
+          if (!a.target) continue
+          const d = p.subVectors(a.target, a.obj.position).setY(0)
+          const dist = d.length()
+          // ponytail: straight-line walking, add a grid path if agents clipping through desks bothers anyone
+          if (dist > 0.05) {
+            a.obj.rotation.y = Math.atan2(d.x, d.z)
+            a.obj.position.addScaledVector(d.normalize(), Math.min(1.2 * dt, dist))
+            play(a, 'walk')
+          } else {
+            a.obj.rotation.y = a.state === 'done' ? -0.6 : 0 // face the camera
+            play(a, ANIM[a.state] ?? 'idle')
+          }
+          a.mixer.update(dt)
+          p.copy(a.obj.position).setY(0.95).project(camera)
+          a.tag.style.left = ((p.x + 1) / 2) * view.clientWidth + 'px'
+          a.tag.style.top = ((1 - p.y) / 2) * view.clientHeight + 'px'
+        }
+        renderer.render(scene, camera)
+      })
+    </script>
+  </body>
+</html>

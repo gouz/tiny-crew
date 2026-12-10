@@ -1,0 +1,70 @@
+{
+  "manifestVersion": 2,
+  "id": "tiny-crew",
+  "name": "Tiny Crew",
+  "version": "0.1.0",
+  "description": "A tiny 3D diorama of your project: each agent is a Kenney Mini character at work, with what it is doing and its token use.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "tiny-crew",
+        "title": "Tiny Crew",
+        "icon": "bot",
+        "entry": "panel/index.html"
+      }
+    ],
+    "hooks": [
+      {
+        "event": "agent.tool.after"
+      }
+    ],
+    "settings": [
+      {
+        "key": "world",
+        "title": "World",
+        "description": "Which Kenney Mini world Tiny Crew is drawn in.",
+        "type": "string",
+        "default": "shop",
+        "enum": [
+          "shop",
+          "skate",
+          "dungeon",
+          "forest",
+          "arcade",
+          "arena"
+        ],
+        "enumLabels": [
+          "Shop",
+          "Skate",
+          "Dungeon",
+          "Forest",
+          "Arcade",
+          "Arena"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "history:read"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ],
+  "main": "worker.js"
+}
