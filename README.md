@@ -56,6 +56,8 @@ orca plugin dev watch .
 node --test test/          # pathfinding, tool summaries, credential masking, interactions, subagents
 ```
 
+`panel/vendor/three.js` is built from `vendor/three-entry.js` (three.js 0.187.0 and the addons the panel uses): `npm install && npm run build:three`. The Kenney models ship as glTF (JSON) with their colour maps beside them.
+
 `panel/vendor/three.js` is three.js 0.187 with `GLTFLoader`, `SkeletonUtils` and `OrbitControls`, bundled with esbuild
 because panels have no network and no bare imports.
 

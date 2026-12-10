@@ -1,0 +1,13 @@
+{
+  "name": "tiny-crew",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:three": "esbuild vendor/three-entry.js --bundle --format=esm --legal-comments=none --outfile=panel/vendor/three.js",
+    "test": "node --test test/"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "three": "0.187.0"
+  }
+}

@@ -145,7 +145,7 @@
       const loader = new THREE.GLTFLoader()
       const cache = new Map()
       const load = (id) => {
-        if (!cache.has(id)) cache.set(id, loader.loadAsync(`assets/${id}.glb`))
+        if (!cache.has(id)) cache.set(id, loader.loadAsync(`assets/${id}.gltf`))
         return cache.get(id)
       }
       const shadows = (o) => o.traverse((m) => { if (m.isMesh) m.castShadow = m.receiveShadow = true })

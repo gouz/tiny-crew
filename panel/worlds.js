@@ -1,4 +1,4 @@
-// Paths are relative to assets/, without ".glb".
+// Paths are relative to assets/, without ".gltf".
 // Every character model of the packs; agents get one at random.
 export const CHARACTERS = [
   'arcade/character-employee', 'arcade/character-gamer', 'arena/character-soldier',
@@ -13,7 +13,7 @@ export const CHARACTERS = [
   'skate/character-skate-girl',
 ]
 
-// One entry per Kenney Mini pack. Paths are relative to assets/, without ".glb".
+// One entry per Kenney Mini pack. Paths are relative to assets/, without ".gltf".
 // desk: where a working agent stands (behind it, facing the camera; in front of it, facing it, with front: true); rest: where a finished one hangs out;
 // decor: filled into DECOR_SLOTS in order (put tall props first, they go to the back).
 export const WORLDS = {
