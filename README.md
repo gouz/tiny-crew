@@ -37,13 +37,16 @@ open the **Tiny Crew** panel from the right sidebar.
 | `workspace:write` | the Go to terminal button (`terminal.focus` only) |
 | hook `agent.tool.after` | the "what is it doing" line (observe only, agents never wait on it) |
 
-Nothing leaves the machine.
+Nothing leaves the machine. Shell commands and search patterns shown on tags are cut short and
+what looks like a credential (tokens, passwords, `Bearer …`, `user:pass@`) is masked first; the
+masking is a heuristic, so mind what is on screen before you share a screenshot.
 
 ## Develop
 
 ```sh
 orca plugin validate .
 orca plugin dev watch .
+node --test test/          # the worker's tool summaries and credential masking
 ```
 
 `panel/vendor/three.js` is three.js 0.187 with `GLTFLoader`, `SkeletonUtils` and `OrbitControls`, bundled with esbuild

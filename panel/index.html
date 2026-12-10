@@ -150,6 +150,9 @@
       const hash = (s) => [...String(s)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) >>> 0
       let world, room = new THREE.Group()
       let syncing = Promise.resolve() // serialises world rebuilds and agent syncs
+      const report = (e) => { empty.textContent = (e?.code ?? 'error') + ': ' + (e?.message ?? e) }
+      // a step that throws (a model that fails to load…) must not block every later one
+      const queue = (step) => (syncing = syncing.then(step).catch(report))
       const desks = [] // where each desk's agent stands
       const REST = new THREE.Vector3(2.7, 0, -1.4)
 
@@ -165,7 +168,7 @@
       }
 
       // queued behind any sync in flight, so no avatar of the old world spawns after the switch
-      const buildWorld = (key) => (syncing = syncing.then(() => rebuild(key)))
+      const buildWorld = (key) => queue(() => rebuild(key))
       function rebuild(key) {
         world = WORLDS[key] ?? WORLDS.shop
         scene.remove(room)
@@ -193,7 +196,7 @@
       const ANIM = { working: 'interact-right', blocked: 'emote-no', waiting: 'emote-no', done: 'idle' }
       const avatars = new Map() // key -> avatar
       const charOf = new Map() // key -> character model, for this panel's lifetime
-      const activity = {} // terminalId -> last 10 { text, at }, from the worker's posts
+      const activity = Object.create(null) // terminalId -> last 10 { text, at }, from the worker's posts
       const actions = (ag) => activity[ag.terminalId] ?? ag.activity ?? []
 
       async function spawn(key, desk) {
@@ -211,6 +214,9 @@
         scene.add(obj)
         const tag = document.createElement('div')
         tag.onclick = () => select(key)
+        tag.tabIndex = 0
+        tag.setAttribute('role', 'button')
+        tag.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(key) } }
         document.body.appendChild(tag)
         const clips = Object.fromEntries(gltf.animations.map((c) => [c.name, c]))
         return { key, obj, mixer: new THREE.AnimationMixer(obj), clips, tag, desk }
@@ -251,7 +257,7 @@
         ].filter(Boolean).join('\n')
       }
 
-      const sync = (list) => (syncing = syncing.then(() => apply(list)))
+      const sync = (list) => queue(() => apply(list))
       async function apply(list) {
         const seen = new Set()
         const multi = new Set(list.map((ag) => ag.workspaceId)).size > 1
@@ -280,17 +286,23 @@
         empty.textContent = avatars.size ? '' : 'No agent in this project'
       }
 
+      let inFlight = false, again = false
       async function refresh() {
+        if (inFlight) { again = true; return }
+        inFlight = true
         try {
-          sync((await orca.plugin.request('project.agents')).agents)
-        } catch (e) {
-          empty.textContent = (e.code ?? 'error') + ': ' + e.message
-        }
+          do {
+            again = false
+            try { sync((await orca.plugin.request('project.agents')).agents) } catch (e) { report(e) }
+          } while (again)
+        } finally { inFlight = false }
       }
       // ponytail: re-list on every status event instead of patching rows; fine for a handful of agents
       orca.on('workspace.changed', refresh)
       orca.on('agent.status.changed', refresh)
-      orca.plugin.on('activity', (map) => Object.assign(activity, map))
+      orca.plugin.on('activity', (map) => {
+        for (const [id, list] of Object.entries(map ?? {})) if (Array.isArray(list)) activity[id] = list
+      })
       setInterval(() => { for (const a of avatars.values()) label(a); showCard() }, 1000) // local clock only, no host polling
 
       // ---------- details card: click an avatar or its tag ----------
@@ -329,7 +341,7 @@
         if (!id) return
         goto.disabled = true
         try { await orca.plugin.request('terminal.focus', { terminalId: id }) }
-        catch (e) { empty.textContent = (e.code ?? 'error') + ': ' + e.message }
+        catch (e) { report(e) }
         finally { goto.disabled = false }
       }
       const ray = new THREE.Raycaster(), ndc = new THREE.Vector2()
@@ -353,7 +365,8 @@
       for (const [key, w] of Object.entries(WORLDS)) picker.add(new Option(w.label, key))
       picker.onchange = () => orca.settings.set('world', picker.value)
       async function applySetting() {
-        const key = (await orca.settings.get('world')) ?? 'shop'
+        const value = await orca.settings.get('world')
+        const key = Object.hasOwn(WORLDS, value) ? value : 'shop'
         picker.value = key
         if (WORLDS[key] !== world) buildWorld(key)
       }
